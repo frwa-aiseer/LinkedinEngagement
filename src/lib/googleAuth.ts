@@ -1,12 +1,12 @@
-import { initializeApp } from 'firebase/app';
+import { FirebaseOptions, initializeApp } from 'firebase/app';
 import {
+  Auth,
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
 
 export const REQUESTED_SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
 export const REQUESTED_SHEETS_SCOPE_LABEL =
@@ -14,8 +14,62 @@ export const REQUESTED_SHEETS_SCOPE_LABEL =
 
 const SCOPES = [REQUESTED_SHEETS_SCOPE] as const;
 
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
+type OptionalConfigModule = { default?: FirebaseOptions } & FirebaseOptions;
+
+/**
+ * Loads Firebase Web App configuration from VITE_FIREBASE_* environment variables first,
+ * falling back to an optional, gitignored local firebase-applet-config.json file when present.
+ * Using import.meta.glob keeps builds working cleanly in clones where firebase-applet-config.json
+ * is excluded from version control.
+ */
+function resolveFirebaseWebConfig(): FirebaseOptions | null {
+  const envApiKey = import.meta.env.VITE_FIREBASE_API_KEY?.trim();
+  const envAuthDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim();
+  const envProjectId = import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim();
+  const envAppId = import.meta.env.VITE_FIREBASE_APP_ID?.trim();
+
+  if (envApiKey && envAuthDomain && envProjectId && envAppId) {
+    return {
+      apiKey: envApiKey,
+      authDomain: envAuthDomain,
+      projectId: envProjectId,
+      appId: envAppId,
+      storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || undefined,
+      messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || undefined,
+    };
+  }
+
+  const localModules = import.meta.glob<OptionalConfigModule>(
+    '../../firebase-applet-config.json',
+    { eager: true },
+  );
+  const localMod = Object.values(localModules)[0];
+  const candidate = localMod?.default ?? localMod;
+
+  if (
+    candidate &&
+    typeof candidate.apiKey === 'string' &&
+    candidate.apiKey.trim() !== '' &&
+    typeof candidate.projectId === 'string' &&
+    candidate.projectId.trim() !== '' &&
+    typeof candidate.authDomain === 'string' &&
+    candidate.authDomain.trim() !== ''
+  ) {
+    return {
+      apiKey: candidate.apiKey,
+      authDomain: candidate.authDomain,
+      projectId: candidate.projectId,
+      appId: candidate.appId,
+      storageBucket: candidate.storageBucket,
+      messagingSenderId: candidate.messagingSenderId,
+    };
+  }
+
+  return null;
+}
+
+const resolvedConfig = resolveFirebaseWebConfig();
+const auth: Auth | null = resolvedConfig ? getAuth(initializeApp(resolvedConfig)) : null;
 
 const provider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
@@ -29,6 +83,10 @@ provider.setCustomParameters({
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 
+export function isGoogleSheetsAuthConfigured(): boolean {
+  return auth !== null;
+}
+
 export interface AuthInitCallbacks {
   onSignedInWithToken: (user: User, accessToken: string) => void;
   onNeedsReauth: (user: User | null) => void;
@@ -41,6 +99,12 @@ export interface AuthInitCallbacks {
  * so the UI can clearly request fresh authorization.
  */
 export function initGoogleSheetsAuth(callbacks: AuthInitCallbacks): () => void {
+  if (!auth) {
+    cachedAccessToken = null;
+    callbacks.onNeedsReauth(null);
+    return () => {};
+  }
+
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user && cachedAccessToken) {
       callbacks.onSignedInWithToken(user, cachedAccessToken);
@@ -58,6 +122,12 @@ export function initGoogleSheetsAuth(callbacks: AuthInitCallbacks): () => void {
  * Triggers interactive Google Sign-In popup requesting strictly the read-only Sheets scope.
  */
 export async function signInForSheetsReadOnly(): Promise<{ user: User; accessToken: string }> {
+  if (!auth) {
+    throw new Error(
+      'Google Sheets sign-in is not configured in this copy. Add VITE_FIREBASE_* environment variables or a local untracked firebase-applet-config.json file (see firebase-applet-config.example.json). Manual drafts still work.',
+    );
+  }
+
   isSigningIn = true;
   try {
     const result = await signInWithPopup(auth, provider);
@@ -84,5 +154,7 @@ export function clearInMemoryAccessToken(): void {
 
 export async function signOutGoogleSheets(): Promise<void> {
   cachedAccessToken = null;
-  await auth.signOut();
+  if (auth) {
+    await auth.signOut();
+  }
 }
