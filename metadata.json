@@ -1,0 +1,6 @@
+{
+  "name": "OmniRank Engagement Desk",
+  "description": "Private client-only editorial desk for reviewing ChatGPT research drafts, validating verified LinkedIn targets, and coordinating manual engagement.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
